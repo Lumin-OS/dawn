@@ -180,6 +180,24 @@ fn validate_reports_plan_errors() {
 }
 
 #[test]
+fn a_profile_outside_its_directory_is_refused_before_any_step() {
+    let mut backend = Backend::start(&["--dry-run", "--target", DISK]);
+    let plan = plan_json().replace(
+        r#""hostname": "ada-laptop""#,
+        r#""hostname": "ada-laptop", "network_profile": "../../shadow""#,
+    );
+    assert!(plan.contains("network_profile"));
+    backend.install(&plan);
+    match backend.next_event() {
+        Event::Error { step, message, .. } => {
+            assert_eq!(step, None);
+            assert!(message.contains("network profile"), "{message}");
+        }
+        other => panic!("expected an error, got {other:?}"),
+    }
+}
+
+#[test]
 fn a_garbled_request_gets_an_error_and_the_backend_keeps_serving() {
     let mut backend = Backend::start(&[]);
     backend.send("this is not json");

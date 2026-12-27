@@ -4,6 +4,34 @@ Log of choices made during implementation where SPEC.md didn't spell out the
 answer, or where a concrete detail had to be picked to make code compile.
 Newest first.
 
+
+## Plan validation follow-up
+
+- **The backend checks the characters in `locale`, `keyboard` and
+  `network_profile`.** Until now the first two only had to be non-empty,
+  the variant and the profile weren't checked at all, and the arch
+  adapter's comment claimed XKB names already were. The GUI fills these
+  from the system's own lists, but the root backend takes a plan from
+  anywhere and writes them into configuration files and a path. Locales
+  allow letters, digits and `_-.@`; XKB names letters, digits, `_` and
+  `-`. Every name in xkeyboard-config's and glibc's lists passes
+  (checked 2026-12-27). A profile is named after its network, so any
+  text is fine except `/` and NUL. Several layouts at once (`us,pl`)
+  are refused: the Keyboard screen offers one.
+
+- **A full name can't contain a colon or control characters.** `useradd`
+  refuses a colon or newline in its comment, so such a name used to fail
+  step 8, after the disk was erased. The Summary screen now reports it.
+
+- **A package name can't look like an option.** `packages` ends up on
+  pacstrap's command line, where `--hookdir=...` would be read as one.
+
+- **Timezone names and passwords are checked by character too.** A zone's
+  parts allow letters, digits and `_+-`, which every zone in tzdata's
+  `zone.tab` meets (checked 2026-12-27) and `..` doesn't. A password can't
+  contain control characters: `chpasswd` reads one `user:password` pair
+  per line, so a line break could set another account's password.
+
 ## Unmounting the target
 
 - **pacstrap runs in its own PID namespace, so nothing it starts can keep
@@ -44,6 +72,7 @@ Newest first.
   and forcing sfdisk, which would defeat a safety check.
 - **The loop-device test forces the race** instead of waiting for it: it
   creates `/run/user/0` once pacstrap's agent listens inside the target.
+
 
 ## M6
 

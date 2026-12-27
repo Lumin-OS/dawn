@@ -17,8 +17,20 @@ pub enum ValidationError {
     #[error("locale must not be empty")]
     EmptyLocale,
 
+    #[error("locale {0:?} is not a valid locale name")]
+    InvalidLocale(String),
+
     #[error("keyboard layout must not be empty")]
     EmptyKeyboardLayout,
+
+    #[error("keyboard layout {0:?} is not a valid XKB name")]
+    InvalidKeyboardLayout(String),
+
+    #[error("keyboard variant {0:?} is not a valid XKB name")]
+    InvalidKeyboardVariant(String),
+
+    #[error("network profile {0:?} is not a plain file name")]
+    InvalidNetworkProfile(String),
 
     #[error("timezone {0:?} is not in Region/City form")]
     InvalidTimezone(String),
@@ -32,11 +44,20 @@ pub enum ValidationError {
     #[error("full name must not be empty")]
     EmptyFullName,
 
+    #[error("full name must not contain a colon or control characters")]
+    InvalidFullName,
+
     #[error("password must not be empty")]
     EmptyPassword,
 
+    #[error("password must not contain control characters")]
+    InvalidPassword,
+
     #[error("pacstrap installs need at least one package")]
     NoPackagesForPacstrap,
+
+    #[error("package {0:?} is not a valid package name")]
+    InvalidPackage(String),
 
     #[error("disk device {0:?} must be a /dev/disk/by-id/ path, not a raw device node")]
     DeviceNotById(String),
@@ -78,10 +99,29 @@ pub fn validate(plan: &InstallPlan) -> Result<(), Vec<ValidationError>> {
 
     if plan.locale.trim().is_empty() {
         errors.push(ValidationError::EmptyLocale);
+    } else if !is_valid_locale(&plan.locale) {
+        errors.push(ValidationError::InvalidLocale(plan.locale.clone()));
     }
 
     if plan.keyboard.layout.trim().is_empty() {
         errors.push(ValidationError::EmptyKeyboardLayout);
+    } else if !is_valid_xkb_name(&plan.keyboard.layout) {
+        errors.push(ValidationError::InvalidKeyboardLayout(
+            plan.keyboard.layout.clone(),
+        ));
+    }
+
+    // An empty variant is the layout's default.
+    if !plan.keyboard.variant.is_empty() && !is_valid_xkb_name(&plan.keyboard.variant) {
+        errors.push(ValidationError::InvalidKeyboardVariant(
+            plan.keyboard.variant.clone(),
+        ));
+    }
+
+    if let Some(profile) = &plan.network_profile
+        && !is_valid_network_profile(profile)
+    {
+        errors.push(ValidationError::InvalidNetworkProfile(profile.clone()));
     }
 
     if !is_valid_timezone(&plan.timezone) {
@@ -96,6 +136,12 @@ pub fn validate(plan: &InstallPlan) -> Result<(), Vec<ValidationError>> {
         errors.push(ValidationError::NoPackagesForPacstrap);
     }
 
+    for package in &plan.packages {
+        if !is_valid_package(package) {
+            errors.push(ValidationError::InvalidPackage(package.clone()));
+        }
+    }
+
     validate_disk(&plan.disk, &mut errors);
 
     if plan.secure_boot.enroll && !plan.secure_boot.microsoft_keys {
@@ -104,6 +150,8 @@ pub fn validate(plan: &InstallPlan) -> Result<(), Vec<ValidationError>> {
 
     if plan.user.full_name.trim().is_empty() {
         errors.push(ValidationError::EmptyFullName);
+    } else if !is_valid_full_name(&plan.user.full_name) {
+        errors.push(ValidationError::InvalidFullName);
     }
 
     if !is_valid_username(&plan.user.username) {
@@ -112,6 +160,8 @@ pub fn validate(plan: &InstallPlan) -> Result<(), Vec<ValidationError>> {
 
     if plan.user.password.expose().is_empty() {
         errors.push(ValidationError::EmptyPassword);
+    } else if !is_valid_password(plan.user.password.expose()) {
+        errors.push(ValidationError::InvalidPassword);
     }
 
     if errors.is_empty() {
@@ -273,11 +323,66 @@ pub fn is_valid_hostname(hostname: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// A locale name as glibc's `SUPPORTED` spells them (`de_DE.UTF-8`,
+/// `ca_ES@valencia`). It's written into `/etc/locale.conf`, so nothing
+/// that could end the line or start another setting gets through.
+fn is_valid_locale(locale: &str) -> bool {
+    locale.starts_with(|c: char| c.is_ascii_alphabetic())
+        && locale
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.@".contains(c))
+}
+
+/// An XKB layout or variant name: letters, digits, `_` and `-`. Step 7
+/// writes both between quotes in the X11 and Hyprland configuration.
+fn is_valid_xkb_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// `useradd` refuses a comment with a colon or a newline, since both
+/// separate fields in `/etc/passwd`. Refusing them here keeps the install
+/// from failing in step 8, after the disk was erased.
+fn is_valid_full_name(full_name: &str) -> bool {
+    !full_name.contains(|c: char| c == ':' || c.is_control())
+}
+
+/// A package name, or `repository/name`. pacstrap takes these as
+/// arguments, so one starting with a hyphen would be an option.
+fn is_valid_package(package: &str) -> bool {
+    package.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && package
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@._+-/".contains(c))
+}
+
+/// The name of a NetworkManager keyfile, without its extension. It comes
+/// from the network's name, so spaces and any script are fine, but step 7
+/// puts it in a path it reads and writes as root: it must stay one path
+/// component.
+fn is_valid_network_profile(profile: &str) -> bool {
+    !profile.is_empty() && !profile.contains(['/', '\0'])
+}
+
+/// `chpasswd` reads one `user:password` pair per line, so a line break in
+/// the password would start a pair for another account.
+fn is_valid_password(password: &str) -> bool {
+    !password.contains(char::is_control)
+}
+
+/// A tzdata zone name with a region: `Europe/Berlin`,
+/// `America/Argentina/Buenos_Aires`, `Etc/GMT+1`. Step 7 links
+/// `/etc/localtime` to it, so a `.` is refused along with `..`.
 fn is_valid_timezone(timezone: &str) -> bool {
-    let Some((region, city)) = timezone.split_once('/') else {
-        return false;
-    };
-    !region.is_empty() && !city.is_empty()
+    timezone.contains('/')
+        && timezone.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_+-".contains(c))
+        })
 }
 
 #[cfg(test)]
@@ -516,6 +621,139 @@ mod tests {
         for error in &errors {
             assert!(!format!("{error}").contains("hunter2"));
         }
+    }
+
+    #[test]
+    fn locale_rules() {
+        for locale in ["en_US.UTF-8", "aa_ER", "ca_ES@valencia", "eo"] {
+            assert!(is_valid_locale(locale), "{locale}");
+        }
+        for locale in ["", ".UTF-8", "../en_US", "en_US.UTF-8\nLC_ALL=C", "en US"] {
+            assert!(!is_valid_locale(locale), "{locale:?}");
+        }
+    }
+
+    #[test]
+    fn xkb_name_rules() {
+        for name in ["us", "de", "dvorak-alt-intl", "mac_nodeadkeys", "OADG109A"] {
+            assert!(is_valid_xkb_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "us\"",
+            "us\" }) os.execute(\"id",
+            "us\n",
+            "../us",
+            "de(neo)",
+        ] {
+            assert!(!is_valid_xkb_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn network_profile_rules() {
+        for profile in ["home-wifi", "Kawiarnia pod Łosiem", "home-wifi-1", "a.b"] {
+            assert!(is_valid_network_profile(profile), "{profile}");
+        }
+        for profile in ["", "../../shadow", "/etc/passwd", "a/b", "a\0b"] {
+            assert!(!is_valid_network_profile(profile), "{profile:?}");
+        }
+    }
+
+    #[test]
+    fn unsafe_locale_keyboard_and_profile_are_all_reported() {
+        let mut plan = valid_plan();
+        plan.locale = "en_US.UTF-8\nLC_ALL=C".into();
+        plan.keyboard.layout = "us\"".into();
+        plan.keyboard.variant = "intl\"".into();
+        plan.network_profile = Some("../home-wifi".into());
+        assert_eq!(
+            validate(&plan),
+            Err(vec![
+                ValidationError::InvalidLocale(plan.locale.clone()),
+                ValidationError::InvalidKeyboardLayout("us\"".into()),
+                ValidationError::InvalidKeyboardVariant("intl\"".into()),
+                ValidationError::InvalidNetworkProfile("../home-wifi".into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_keyboard_variant_and_a_network_profile_are_accepted() {
+        let mut plan = valid_plan();
+        plan.keyboard.layout = "de".into();
+        plan.keyboard.variant = "nodeadkeys".into();
+        plan.network_profile = Some("Home Wi-Fi 2".into());
+        assert_eq!(validate(&plan), Ok(()));
+    }
+
+    #[test]
+    fn full_name_rules() {
+        for name in ["Ada Lovelace", "Łucja O'Brien-Żak", "山田太郎"] {
+            assert!(is_valid_full_name(name), "{name}");
+        }
+        for name in ["Ada: Lovelace", "Ada\nroot", "Ada\0"] {
+            assert!(!is_valid_full_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn package_rules() {
+        for package in ["luminos-base", "gtk4", "libstdc++5", "extra/linux"] {
+            assert!(is_valid_package(package), "{package}");
+        }
+        for package in ["", "--hookdir=/tmp/hooks", "-U", "a b", "linux\n"] {
+            assert!(!is_valid_package(package), "{package:?}");
+        }
+    }
+
+    #[test]
+    fn a_colon_in_the_full_name_and_an_option_as_a_package_are_rejected() {
+        let mut plan = valid_plan();
+        plan.user.full_name = "Ada: Lovelace".into();
+        plan.packages.push("--hookdir=/tmp/hooks".into());
+        assert_eq!(
+            validate(&plan),
+            Err(vec![
+                ValidationError::InvalidPackage("--hookdir=/tmp/hooks".into()),
+                ValidationError::InvalidFullName,
+            ])
+        );
+    }
+
+    #[test]
+    fn timezone_rules() {
+        for zone in [
+            "Europe/Berlin",
+            "Etc/UTC",
+            "Etc/GMT+1",
+            "America/Port-au-Prince",
+            "America/Argentina/Buenos_Aires",
+        ] {
+            assert!(is_valid_timezone(zone), "{zone}");
+        }
+        for zone in [
+            "",
+            "UTC",
+            "/Berlin",
+            "Europe/",
+            "Europe//Berlin",
+            "Europe/../../../etc/shadow",
+            "Europe/Berlin\n",
+        ] {
+            assert!(!is_valid_timezone(zone), "{zone:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_break_in_the_password_is_rejected_without_showing_it() {
+        let mut plan = valid_plan();
+        plan.user.password = Redacted::new("hunter2\nroot:hunter2");
+        let errors = validate(&plan).unwrap_err();
+        assert_eq!(errors, vec![ValidationError::InvalidPassword]);
+        assert!(!errors[0].to_string().contains("hunter2"));
+        plan.user.password = Redacted::new("zażółć: gęślą jaźń");
+        assert_eq!(validate(&plan), Ok(()));
     }
 
     #[test]
