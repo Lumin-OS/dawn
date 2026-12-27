@@ -4,6 +4,20 @@ Log of choices made during implementation where SPEC.md didn't spell out the
 answer, or where a concrete detail had to be picked to make code compile.
 Newest first.
 
+## Plan validation follow-up
+
+- **The backend checks the characters in `locale`, `keyboard` and
+  `network_profile`.** Until now the first two only had to be non-empty,
+  the variant and the profile weren't checked at all, and the arch
+  adapter's comment claimed XKB names already were. The GUI fills these
+  from the system's own lists, but the root backend takes a plan from
+  anywhere and writes them into configuration files and a path. Locales
+  allow letters, digits and `_-.@`; XKB names letters, digits, `_` and
+  `-`. Every name in xkeyboard-config's and glibc's lists passes
+  (checked 2026-12-27). A profile is named after its network, so any
+  text is fine except `/` and NUL. Several layouts at once (`us,pl`)
+  are refused: the Keyboard screen offers one.
+
 ## M6
 
 - **Release packages target baseline x86-64 and build in official Arch CI.**

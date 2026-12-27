@@ -17,8 +17,20 @@ pub enum ValidationError {
     #[error("locale must not be empty")]
     EmptyLocale,
 
+    #[error("locale {0:?} is not a valid locale name")]
+    InvalidLocale(String),
+
     #[error("keyboard layout must not be empty")]
     EmptyKeyboardLayout,
+
+    #[error("keyboard layout {0:?} is not a valid XKB name")]
+    InvalidKeyboardLayout(String),
+
+    #[error("keyboard variant {0:?} is not a valid XKB name")]
+    InvalidKeyboardVariant(String),
+
+    #[error("network profile {0:?} is not a plain file name")]
+    InvalidNetworkProfile(String),
 
     #[error("timezone {0:?} is not in Region/City form")]
     InvalidTimezone(String),
@@ -78,10 +90,29 @@ pub fn validate(plan: &InstallPlan) -> Result<(), Vec<ValidationError>> {
 
     if plan.locale.trim().is_empty() {
         errors.push(ValidationError::EmptyLocale);
+    } else if !is_valid_locale(&plan.locale) {
+        errors.push(ValidationError::InvalidLocale(plan.locale.clone()));
     }
 
     if plan.keyboard.layout.trim().is_empty() {
         errors.push(ValidationError::EmptyKeyboardLayout);
+    } else if !is_valid_xkb_name(&plan.keyboard.layout) {
+        errors.push(ValidationError::InvalidKeyboardLayout(
+            plan.keyboard.layout.clone(),
+        ));
+    }
+
+    // An empty variant is the layout's default.
+    if !plan.keyboard.variant.is_empty() && !is_valid_xkb_name(&plan.keyboard.variant) {
+        errors.push(ValidationError::InvalidKeyboardVariant(
+            plan.keyboard.variant.clone(),
+        ));
+    }
+
+    if let Some(profile) = &plan.network_profile
+        && !is_valid_network_profile(profile)
+    {
+        errors.push(ValidationError::InvalidNetworkProfile(profile.clone()));
     }
 
     if !is_valid_timezone(&plan.timezone) {
@@ -271,6 +302,33 @@ pub fn is_valid_hostname(hostname: &str) -> bool {
     hostname
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// A locale name as glibc's `SUPPORTED` spells them (`de_DE.UTF-8`,
+/// `ca_ES@valencia`). It's written into `/etc/locale.conf`, so nothing
+/// that could end the line or start another setting gets through.
+fn is_valid_locale(locale: &str) -> bool {
+    locale.starts_with(|c: char| c.is_ascii_alphabetic())
+        && locale
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.@".contains(c))
+}
+
+/// An XKB layout or variant name: letters, digits, `_` and `-`. Step 7
+/// writes both between quotes in the X11 and Hyprland configuration.
+fn is_valid_xkb_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// The name of a NetworkManager keyfile, without its extension. It comes
+/// from the network's name, so spaces and any script are fine, but step 7
+/// puts it in a path it reads and writes as root: it must stay one path
+/// component.
+fn is_valid_network_profile(profile: &str) -> bool {
+    !profile.is_empty() && !profile.contains(['/', '\0'])
 }
 
 fn is_valid_timezone(timezone: &str) -> bool {
@@ -516,6 +574,70 @@ mod tests {
         for error in &errors {
             assert!(!format!("{error}").contains("hunter2"));
         }
+    }
+
+    #[test]
+    fn locale_rules() {
+        for locale in ["en_US.UTF-8", "aa_ER", "ca_ES@valencia", "eo"] {
+            assert!(is_valid_locale(locale), "{locale}");
+        }
+        for locale in ["", ".UTF-8", "../en_US", "en_US.UTF-8\nLC_ALL=C", "en US"] {
+            assert!(!is_valid_locale(locale), "{locale:?}");
+        }
+    }
+
+    #[test]
+    fn xkb_name_rules() {
+        for name in ["us", "de", "dvorak-alt-intl", "mac_nodeadkeys", "OADG109A"] {
+            assert!(is_valid_xkb_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "us\"",
+            "us\" }) os.execute(\"id",
+            "us\n",
+            "../us",
+            "de(neo)",
+        ] {
+            assert!(!is_valid_xkb_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn network_profile_rules() {
+        for profile in ["home-wifi", "Kawiarnia pod Łosiem", "home-wifi-1", "a.b"] {
+            assert!(is_valid_network_profile(profile), "{profile}");
+        }
+        for profile in ["", "../../shadow", "/etc/passwd", "a/b", "a\0b"] {
+            assert!(!is_valid_network_profile(profile), "{profile:?}");
+        }
+    }
+
+    #[test]
+    fn unsafe_locale_keyboard_and_profile_are_all_reported() {
+        let mut plan = valid_plan();
+        plan.locale = "en_US.UTF-8\nLC_ALL=C".into();
+        plan.keyboard.layout = "us\"".into();
+        plan.keyboard.variant = "intl\"".into();
+        plan.network_profile = Some("../home-wifi".into());
+        assert_eq!(
+            validate(&plan),
+            Err(vec![
+                ValidationError::InvalidLocale(plan.locale.clone()),
+                ValidationError::InvalidKeyboardLayout("us\"".into()),
+                ValidationError::InvalidKeyboardVariant("intl\"".into()),
+                ValidationError::InvalidNetworkProfile("../home-wifi".into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_keyboard_variant_and_a_network_profile_are_accepted() {
+        let mut plan = valid_plan();
+        plan.keyboard.layout = "de".into();
+        plan.keyboard.variant = "nodeadkeys".into();
+        plan.network_profile = Some("Home Wi-Fi 2".into());
+        assert_eq!(validate(&plan), Ok(()));
     }
 
     #[test]
