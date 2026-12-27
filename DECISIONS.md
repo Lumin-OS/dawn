@@ -45,6 +45,15 @@ Newest first.
   vulnerability suppressions; revisit at the zbus 6 migration. yoke-derive's
   yanked patch release is updated instead of exempting the yank.
 
+- **One vulnerability is a tracked exception: RUSTSEC-2026-0724 in zbus**
+  (added 2026-12-27, approved by the user). A message with a header field
+  zbus doesn't know stops it reading, so another program on the bus can
+  cut Dawn's GUI off from D-Bus: Wi-Fi setup, the accessibility bridge and
+  "Restart now" would stop working. The root backend, which runs the
+  install, doesn't use zbus. The fix is only in zbus 6, while
+  Slint, 1.19.1 included, requires zbus 5. Remove the exception when both
+  move to zbus 6. Everything else cargo deny reported was updated.
+
 - **The installed desktop contracts are now applied.** The arch adapter
   writes `keyboard.lua` (loaded with `require("keyboard")`), adds greetd's
   initial session in `/etc/greetd/luminos.toml`, and runs `start-hyprland`.

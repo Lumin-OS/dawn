@@ -46,6 +46,12 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
+    # Unlike the ones above, this is a vulnerability: another program on
+    # the bus can cut the GUI off from D-Bus. It's fixed only in zbus 6,
+    # and Slint (1.19.1 included) still requires zbus 5. The root backend
+    # doesn't use zbus. Accepted by the user on 2026-12-27 (DECISIONS.md);
+    # remove once Slint and Dawn are on zbus 6.
+    "RUSTSEC-2026-0724",
 ]
 
 [sources]
