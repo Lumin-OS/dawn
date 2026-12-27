@@ -50,6 +50,9 @@ pub enum ValidationError {
     #[error("password must not be empty")]
     EmptyPassword,
 
+    #[error("password must not contain control characters")]
+    InvalidPassword,
+
     #[error("pacstrap installs need at least one package")]
     NoPackagesForPacstrap,
 
@@ -157,6 +160,8 @@ pub fn validate(plan: &InstallPlan) -> Result<(), Vec<ValidationError>> {
 
     if plan.user.password.expose().is_empty() {
         errors.push(ValidationError::EmptyPassword);
+    } else if !is_valid_password(plan.user.password.expose()) {
+        errors.push(ValidationError::InvalidPassword);
     }
 
     if errors.is_empty() {
@@ -361,11 +366,23 @@ fn is_valid_network_profile(profile: &str) -> bool {
     !profile.is_empty() && !profile.contains(['/', '\0'])
 }
 
+/// `chpasswd` reads one `user:password` pair per line, so a line break in
+/// the password would start a pair for another account.
+fn is_valid_password(password: &str) -> bool {
+    !password.contains(char::is_control)
+}
+
+/// A tzdata zone name with a region: `Europe/Berlin`,
+/// `America/Argentina/Buenos_Aires`, `Etc/GMT+1`. Step 7 links
+/// `/etc/localtime` to it, so a `.` is refused along with `..`.
 fn is_valid_timezone(timezone: &str) -> bool {
-    let Some((region, city)) = timezone.split_once('/') else {
-        return false;
-    };
-    !region.is_empty() && !city.is_empty()
+    timezone.contains('/')
+        && timezone.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_+-".contains(c))
+        })
 }
 
 #[cfg(test)]
@@ -702,6 +719,41 @@ mod tests {
                 ValidationError::InvalidFullName,
             ])
         );
+    }
+
+    #[test]
+    fn timezone_rules() {
+        for zone in [
+            "Europe/Berlin",
+            "Etc/UTC",
+            "Etc/GMT+1",
+            "America/Port-au-Prince",
+            "America/Argentina/Buenos_Aires",
+        ] {
+            assert!(is_valid_timezone(zone), "{zone}");
+        }
+        for zone in [
+            "",
+            "UTC",
+            "/Berlin",
+            "Europe/",
+            "Europe//Berlin",
+            "Europe/../../../etc/shadow",
+            "Europe/Berlin\n",
+        ] {
+            assert!(!is_valid_timezone(zone), "{zone:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_break_in_the_password_is_rejected_without_showing_it() {
+        let mut plan = valid_plan();
+        plan.user.password = Redacted::new("hunter2\nroot:hunter2");
+        let errors = validate(&plan).unwrap_err();
+        assert_eq!(errors, vec![ValidationError::InvalidPassword]);
+        assert!(!errors[0].to_string().contains("hunter2"));
+        plan.user.password = Redacted::new("zażółć: gęślą jaźń");
+        assert_eq!(validate(&plan), Ok(()));
     }
 
     #[test]

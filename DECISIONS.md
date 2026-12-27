@@ -25,6 +25,12 @@ Newest first.
 - **A package name can't look like an option.** `packages` ends up on
   pacstrap's command line, where `--hookdir=...` would be read as one.
 
+- **Timezone names and passwords are checked by character too.** A zone's
+  parts allow letters, digits and `_+-`, which every zone in tzdata's
+  `zone.tab` meets (checked 2026-12-27) and `..` doesn't. A password can't
+  contain control characters: `chpasswd` reads one `user:password` pair
+  per line, so a line break could set another account's password.
+
 ## M6
 
 - **Release packages target baseline x86-64 and build in official Arch CI.**
