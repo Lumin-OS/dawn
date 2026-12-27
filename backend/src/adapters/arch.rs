@@ -104,25 +104,18 @@ impl Adapter for ArchAdapter {
                     layout.target.clone(),
                 ];
                 args.extend(plan.packages.iter().cloned());
-                vec![
-                    Action::Run(
-                        Invocation::new("pacstrap", args).with_progress(ProgressFormat::Pacman),
-                    ),
-                    // -K's `pacman-key --init` runs outside pacstrap's PID
-                    // namespace, so the gpg-agent and keyboxd it starts
-                    // for the target's keyring outlive pacstrap and keep
-                    // files under the target open, which makes step 12's
-                    // unmount fail with "target is busy".
-                    Action::Run(Invocation::new(
-                        "gpgconf",
-                        [
-                            "--homedir",
-                            &format!("{}/etc/pacman.d/gnupg", layout.target),
-                            "--kill",
-                            "all",
-                        ],
-                    )),
-                ]
+                // -K's `pacman-key --init` starts a gpg-agent that outlives
+                // pacstrap. When root has no /run/user/0 at that moment,
+                // its sockets are in the target's own keyring directory
+                // and keep the target busy. `gpgconf --kill` can't be
+                // relied on to stop it: it looks for the sockets wherever
+                // they would go now, which is elsewhere once root has
+                // logged in. See DECISIONS.md, "Unmounting the target".
+                vec![Action::Run(
+                    Invocation::new("pacstrap", args)
+                        .with_progress(ProgressFormat::Pacman)
+                        .leaving_no_daemons(),
+                )]
             }
             Source::Squashfs => vec![
                 Action::Run(
