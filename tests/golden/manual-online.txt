@@ -20,8 +20,7 @@ mount /dev/disk/by-id/virtio-dawn-target-part1 /mnt/target/boot
 mkdir -p /mnt/target/home
 mount /dev/disk/by-id/virtio-dawn-target-part3 /mnt/target/home
 ==> Step 5: Install the base system
-pacstrap -K -C /etc/pacman.conf /mnt/target luminos-base luminos-desktop
-gpgconf --homedir /mnt/target/etc/pacman.d/gnupg --kill all
+unshare --fork --pid pacstrap -K -C /etc/pacman.conf /mnt/target luminos-base luminos-desktop
 ==> Step 7: Write fstab, locale, keymap, timezone, hostname, zram
 genfstab -U /mnt/target  # stdout appended to /mnt/target/etc/fstab
 uncomment "en_US.UTF-8 UTF-8" in /mnt/target/etc/locale.gen
