@@ -44,11 +44,17 @@ pub enum ValidationError {
     #[error("full name must not be empty")]
     EmptyFullName,
 
+    #[error("full name must not contain a colon or control characters")]
+    InvalidFullName,
+
     #[error("password must not be empty")]
     EmptyPassword,
 
     #[error("pacstrap installs need at least one package")]
     NoPackagesForPacstrap,
+
+    #[error("package {0:?} is not a valid package name")]
+    InvalidPackage(String),
 
     #[error("disk device {0:?} must be a /dev/disk/by-id/ path, not a raw device node")]
     DeviceNotById(String),
@@ -127,6 +133,12 @@ pub fn validate(plan: &InstallPlan) -> Result<(), Vec<ValidationError>> {
         errors.push(ValidationError::NoPackagesForPacstrap);
     }
 
+    for package in &plan.packages {
+        if !is_valid_package(package) {
+            errors.push(ValidationError::InvalidPackage(package.clone()));
+        }
+    }
+
     validate_disk(&plan.disk, &mut errors);
 
     if plan.secure_boot.enroll && !plan.secure_boot.microsoft_keys {
@@ -135,6 +147,8 @@ pub fn validate(plan: &InstallPlan) -> Result<(), Vec<ValidationError>> {
 
     if plan.user.full_name.trim().is_empty() {
         errors.push(ValidationError::EmptyFullName);
+    } else if !is_valid_full_name(&plan.user.full_name) {
+        errors.push(ValidationError::InvalidFullName);
     }
 
     if !is_valid_username(&plan.user.username) {
@@ -321,6 +335,22 @@ fn is_valid_xkb_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// `useradd` refuses a comment with a colon or a newline, since both
+/// separate fields in `/etc/passwd`. Refusing them here keeps the install
+/// from failing in step 8, after the disk was erased.
+fn is_valid_full_name(full_name: &str) -> bool {
+    !full_name.contains(|c: char| c == ':' || c.is_control())
+}
+
+/// A package name, or `repository/name`. pacstrap takes these as
+/// arguments, so one starting with a hyphen would be an option.
+fn is_valid_package(package: &str) -> bool {
+    package.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && package
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@._+-/".contains(c))
 }
 
 /// The name of a NetworkManager keyfile, without its extension. It comes
@@ -638,6 +668,40 @@ mod tests {
         plan.keyboard.variant = "nodeadkeys".into();
         plan.network_profile = Some("Home Wi-Fi 2".into());
         assert_eq!(validate(&plan), Ok(()));
+    }
+
+    #[test]
+    fn full_name_rules() {
+        for name in ["Ada Lovelace", "Łucja O'Brien-Żak", "山田太郎"] {
+            assert!(is_valid_full_name(name), "{name}");
+        }
+        for name in ["Ada: Lovelace", "Ada\nroot", "Ada\0"] {
+            assert!(!is_valid_full_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn package_rules() {
+        for package in ["luminos-base", "gtk4", "libstdc++5", "extra/linux"] {
+            assert!(is_valid_package(package), "{package}");
+        }
+        for package in ["", "--hookdir=/tmp/hooks", "-U", "a b", "linux\n"] {
+            assert!(!is_valid_package(package), "{package:?}");
+        }
+    }
+
+    #[test]
+    fn a_colon_in_the_full_name_and_an_option_as_a_package_are_rejected() {
+        let mut plan = valid_plan();
+        plan.user.full_name = "Ada: Lovelace".into();
+        plan.packages.push("--hookdir=/tmp/hooks".into());
+        assert_eq!(
+            validate(&plan),
+            Err(vec![
+                ValidationError::InvalidPackage("--hookdir=/tmp/hooks".into()),
+                ValidationError::InvalidFullName,
+            ])
+        );
     }
 
     #[test]

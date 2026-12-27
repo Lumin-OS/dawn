@@ -18,6 +18,13 @@ Newest first.
   text is fine except `/` and NUL. Several layouts at once (`us,pl`)
   are refused: the Keyboard screen offers one.
 
+- **A full name can't contain a colon or control characters.** `useradd`
+  refuses a colon or newline in its comment, so such a name used to fail
+  step 8, after the disk was erased. The Summary screen now reports it.
+
+- **A package name can't look like an option.** `packages` ends up on
+  pacstrap's command line, where `--hookdir=...` would be read as one.
+
 ## M6
 
 - **Release packages target baseline x86-64 and build in official Arch CI.**
