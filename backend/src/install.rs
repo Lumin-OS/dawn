@@ -159,19 +159,6 @@ fn is_network_failure(
 /// since there's no rollback in v1.
 pub fn clean_up(log: &mut Log) {
     let mut runner = RealRunner::new(Cancel::new());
-    // A keyring daemon pacstrap started would keep the target busy.
-    let _ = runner.run(
-        &Action::Run(Invocation::new(
-            "gpgconf",
-            [
-                "--homedir",
-                &format!("{TARGET}/etc/pacman.d/gnupg"),
-                "--kill",
-                "all",
-            ],
-        )),
-        log,
-    );
     let unmounted = runner.run(&Action::Run(Invocation::new("umount", ["-R", TARGET])), log);
     if unmounted.is_err() {
         // Whatever still holds the target, detach it now; the kernel

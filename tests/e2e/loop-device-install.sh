@@ -27,6 +27,24 @@ MODE="${1:?$USAGE}"
 PLAN_TEMPLATE="${2:?$USAGE}"
 MIRROR_DIR="${3:?$USAGE}"
 
+# Reproduces the login race behind "umount: /mnt/target: target is busy"
+# (DECISIONS.md, "Unmounting the target"): GnuPG puts gpg-agent's sockets
+# in the keyring directory while root has no /run/user/0, and looks for
+# them under /run/user/0 as soon as it exists. On the test ISO root's
+# autologin can create it in the middle of an install; here it always
+# appears once pacstrap's gpg-agent is listening inside the target.
+RUNTIME_DIR="/run/user/0"
+AGENT_SOCKET="/mnt/target/etc/pacman.d/gnupg/S.gpg-agent"
+WATCHER_PID=""
+if [ -e "$RUNTIME_DIR" ]; then
+  echo "error: $RUNTIME_DIR already exists, so this can't test it appearing mid-install" >&2
+  exit 1
+fi
+create_runtime_dir_mid_install() {
+  until [ -S "$AGENT_SOCKET" ]; do sleep 0.1; done
+  mkdir -p -m 700 "$RUNTIME_DIR"
+}
+
 DISK_IMAGE="$(mktemp -u /tmp/dawn-loopdev-XXXXXX.img)"
 truncate -s 40G "$DISK_IMAGE"
 
@@ -36,6 +54,11 @@ PACMAN_CONF_BACKUP="$(mktemp /tmp/dawn-loopdev-pacman-XXXXXX.conf)"
 cp /etc/pacman.conf "$PACMAN_CONF_BACKUP"
 
 cleanup() {
+  if [ -n "$WATCHER_PID" ]; then
+    kill "$WATCHER_PID" 2>/dev/null || true
+    # Only this test's own: it refuses to start when one exists.
+    rm -rf "$RUNTIME_DIR"
+  fi
   umount -R /mnt/verify 2>/dev/null || true
   umount -R /mnt/target 2>/dev/null || true
   rm -f "$BY_ID_LINK" "${BY_ID_LINK}-part1" "${BY_ID_LINK}-part2"
@@ -68,7 +91,18 @@ jq --arg device "$BY_ID_LINK" --slurpfile packages "$MIRROR_DIR/packages.json" \
   '.disk.device = $device | .packages = $packages[0]' "$PLAN_TEMPLATE" > "$PLAN_FILE"
 
 echo "==> Running dawn-backend for real against $LOOP_DEV ($MODE)" >&2
+create_runtime_dir_mid_install &
+WATCHER_PID=$!
 cargo run --release -p backend -- --target "$BY_ID_LINK" "$PLAN_FILE"
+
+if [ ! -d "$RUNTIME_DIR" ]; then
+  echo "error: never saw $AGENT_SOCKET, so the login race wasn't tested" >&2
+  exit 1
+fi
+if mountpoint -q /mnt/target; then
+  echo "error: /mnt/target is still mounted" >&2
+  exit 1
+fi
 
 echo "==> Verifying the install landed on disk" >&2
 mkdir -p /mnt/verify

@@ -72,6 +72,9 @@ pub struct Invocation {
     pub stdin: Option<Stdin>,
     pub capture: Option<Capture>,
     pub progress: Option<ProgressFormat>,
+    /// Run in a PID namespace of its own (see
+    /// [`Invocation::leaving_no_daemons`]).
+    pub pid_namespace: bool,
 }
 
 impl Invocation {
@@ -86,6 +89,7 @@ impl Invocation {
             stdin: None,
             capture: None,
             progress: None,
+            pid_namespace: false,
         }
     }
 
@@ -102,6 +106,27 @@ impl Invocation {
     pub fn with_progress(mut self, progress: ProgressFormat) -> Self {
         self.progress = Some(progress);
         self
+    }
+
+    /// Runs the command as the first process of its own PID namespace, so
+    /// the kernel kills whatever it left running, and waits for it to be
+    /// gone, before the command counts as finished. That includes daemons
+    /// that moved to their own session, which a process group misses.
+    pub fn leaving_no_daemons(mut self) -> Self {
+        self.pid_namespace = true;
+        self
+    }
+
+    /// The program and arguments that are really executed. `program`
+    /// itself stays the command's own name, for error messages.
+    fn command_line(&self) -> Vec<&str> {
+        let mut line = Vec::new();
+        if self.pid_namespace {
+            line.extend(["unshare", "--fork", "--pid"]);
+        }
+        line.push(&self.program);
+        line.extend(self.args.iter().map(String::as_str));
+        line
     }
 }
 
@@ -209,11 +234,8 @@ fn indented_block(content: &str) -> String {
 }
 
 fn format_invocation(inv: &Invocation) -> String {
-    let mut line = quote(&inv.program);
-    for arg in &inv.args {
-        line.push(' ');
-        line.push_str(&quote(arg));
-    }
+    let words: Vec<String> = inv.command_line().into_iter().map(quote).collect();
+    let mut line = words.join(" ");
     match &inv.stdin {
         Some(Stdin::Plain(content)) => line.push_str(&indented_block(content)),
         Some(Stdin::Redacted(_)) => line.push_str("\n    <<< [REDACTED]"),
@@ -439,12 +461,13 @@ impl Runner for RealRunner {
 /// probes (`lsblk`, `curl`) rather than install steps: nothing is logged,
 /// and a non-zero exit is an error.
 pub fn capture_stdout(inv: &Invocation) -> Result<String, RunnerError> {
-    let output = Command::new(&inv.program)
-        .args(&inv.args)
+    let command_line = inv.command_line();
+    let output = Command::new(command_line[0])
+        .args(&command_line[1..])
         .stdin(Stdio::null())
         .output()
         .map_err(|source| RunnerError::Spawn {
-            program: inv.program.clone(),
+            program: command_line[0].to_string(),
             source,
         })?;
     if !output.status.success() {
@@ -491,8 +514,7 @@ fn spawn_reader(stream: impl Read + Send + 'static, tx: mpsc::Sender<Output>, st
 }
 
 /// How long to keep reading output after the command itself has exited.
-/// A daemon it started (pacstrap's gpg-agent, say) could otherwise hold
-/// the pipes open indefinitely.
+/// A daemon it started could otherwise hold the pipes open indefinitely.
 const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 
 /// How long a cancelled command gets to exit after SIGTERM before SIGKILL.
@@ -503,14 +525,15 @@ fn run_invocation(
     sink: &mut dyn Sink,
     cancel: &Cancel,
 ) -> Result<(), RunnerError> {
+    let command_line = inv.command_line();
     let spawn_err = |source| RunnerError::Spawn {
-        program: inv.program.clone(),
+        program: command_line[0].to_string(),
         source,
     };
 
-    let mut command = Command::new(&inv.program);
+    let mut command = Command::new(command_line[0]);
     command
-        .args(&inv.args)
+        .args(&command_line[1..])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(if inv.stdin.is_some() {
@@ -1026,6 +1049,17 @@ mod tests {
     }
 
     #[test]
+    fn a_command_leaving_no_daemons_runs_in_its_own_pid_namespace() {
+        let inv = Invocation::new("pacstrap", ["-K", "/mnt/target"]).leaving_no_daemons();
+        // The log shows what's really executed; errors still name pacstrap.
+        assert_eq!(
+            format_invocation(&inv),
+            "unshare --fork --pid pacstrap -K /mnt/target"
+        );
+        assert_eq!(inv.program, "pacstrap");
+    }
+
+    #[test]
     fn redacted_stdin_never_prints_the_real_value() {
         let inv = Invocation::new("arch-chroot", ["/mnt/target", "chpasswd"])
             .with_stdin(Stdin::Redacted("ada:hunter2".to_string()));
@@ -1108,7 +1142,7 @@ mod tests {
     #[test]
     fn a_command_that_leaves_a_daemon_holding_its_output_still_returns() {
         // The background sleep inherits stdout and keeps it open well past
-        // the shell's own exit, the way pacstrap's gpg-agent can.
+        // the shell's own exit.
         let started = Instant::now();
         let (result, _) = run(&Action::Run(Invocation::new(
             "sh",

@@ -4,6 +4,7 @@ Log of choices made during implementation where SPEC.md didn't spell out the
 answer, or where a concrete detail had to be picked to make code compile.
 Newest first.
 
+
 ## Plan validation follow-up
 
 - **The backend checks the characters in `locale`, `keyboard` and
@@ -30,6 +31,48 @@ Newest first.
   `zone.tab` meets (checked 2026-12-27) and `..` doesn't. A password can't
   contain control characters: `chpasswd` reads one `user:password` pair
   per line, so a line break could set another account's password.
+
+## Unmounting the target
+
+- **pacstrap runs in its own PID namespace, so nothing it starts can keep
+  the target busy.** CI run 39341935202 failed twice with `umount:
+  /mnt/target: target is busy`, though the tree was identical to one that
+  had passed. The cause is the gpg-agent that `pacstrap -K`'s `pacman-key
+  --init` starts, and the `gpgconf --kill all` meant to stop it not
+  finding it:
+  - GnuPG chooses its socket directory afresh in every process. With no
+    `/run/user/<uid>`, the sockets go into the keyring directory itself,
+    here on the target, and a bound socket keeps its filesystem busy.
+    Otherwise they go to `/run/user/<uid>/gnupg/d.<hash of the homedir>`.
+  - `/run/user/0` appears when root logs in. On the test ISO that is
+    releng's tty1 autologin, which can land while the install is already
+    running; on the real ISO any root login does it. An agent started
+    before that and a `gpgconf` run after it use different places, so the
+    agent survives, silently: `gpgconf` still exits with 0. When both run
+    on the same side of the login, the install passes, hence intermittent.
+  - Both failures fit: the second `gpgconf` in the Secure Boot run, long
+    after pacstrap, didn't help either, which rules out an agent that was
+    merely slow to exit. The offline install then failed in step 2 because
+    `umount -l` only hides a mount; the agent still held the filesystem,
+    and sfdisk was right to refuse the disk.
+
+  The order of the login and the agent's start isn't in the serial logs;
+  it's inferred from GnuPG 2.4.9's and arch-install-scripts 31's sources.
+
+  `unshare --fork --pid pacstrap ...` makes the kernel kill everything
+  left in the namespace, and wait for it, before pacstrap counts as
+  finished, whether it succeeded or failed. arch-chroot already does the
+  same for every command it runs, which is why step 6's `pacman-key
+  --init` never had this problem. Both `gpgconf` calls are gone.
+- **Rejected:** spelling `gpgconf --homedir` as pacstrap does
+  (`/mnt/target//etc/...`; the hash is of the text, so the two differed),
+  since that still misses an agent whose sockets are in the keyring
+  directory; retrying `umount`, since the agent never exits by itself;
+  killing whatever holds the target, which could hit an unrelated process;
+  and forcing sfdisk, which would defeat a safety check.
+- **The loop-device test forces the race** instead of waiting for it: it
+  creates `/run/user/0` once pacstrap's agent listens inside the target.
+
 
 ## M6
 
@@ -71,6 +114,15 @@ Newest first.
   the existing ttf-parser exception, these are maintenance notices, not
   vulnerability suppressions; revisit at the zbus 6 migration. yoke-derive's
   yanked patch release is updated instead of exempting the yank.
+
+- **One vulnerability is a tracked exception: RUSTSEC-2026-0724 in zbus**
+  (added 2026-12-27, approved by the user). A message with a header field
+  zbus doesn't know stops it reading, so another program on the bus can
+  cut Dawn's GUI off from D-Bus: Wi-Fi setup, the accessibility bridge and
+  "Restart now" would stop working. The root backend, which runs the
+  install, doesn't use zbus. The fix is only in zbus 6, while
+  Slint, 1.19.1 included, requires zbus 5. Remove the exception when both
+  move to zbus 6. Everything else cargo deny reported was updated.
 
 - **The installed desktop contracts are now applied.** The arch adapter
   writes `keyboard.lua` (loaded with `require("keyboard")`), adds greetd's
